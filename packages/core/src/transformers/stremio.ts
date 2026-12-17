@@ -81,7 +81,11 @@ export class StremioTransformer {
       nzbUrl:
         stream.type === constants.STREMIO_USENET_STREAM_TYPE
           ? stream.nzbUrl &&
-            clientNzbUrl(stream.nzbUrl, stream.folderName ?? stream.filename)
+            clientNzbUrl(stream.nzbUrl, {
+              name: stream.folderName ?? stream.filename,
+              releaseKey: stream.releaseKey,
+              indexer: stream.indexer,
+            })
           : undefined,
       servers:
         stream.type === constants.STREMIO_USENET_STREAM_TYPE

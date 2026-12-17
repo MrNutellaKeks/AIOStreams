@@ -285,7 +285,11 @@ function usenetOf(
 ): AiostreamsSourceExtension['usenet'] | undefined {
   if (stream.url || !stream.nzbUrl || !stream.servers?.length) return undefined;
   return {
-    nzbUrl: clientNzbUrl(stream.nzbUrl, stream.folderName ?? stream.filename),
+    nzbUrl: clientNzbUrl(stream.nzbUrl, {
+      name: stream.folderName ?? stream.filename,
+      releaseKey: stream.releaseKey,
+      indexer: stream.indexer,
+    }),
     servers: stream.servers,
   };
 }

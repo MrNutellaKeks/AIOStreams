@@ -1,37 +1,49 @@
 /**
- * Native NNTP players fetch NZBs from this instance instead of the indexer, so
- * every played NZB is kept and lands in the usenet library. Enabled with the
- * `usenet.serveClientNzbs` setting.
+ * Native NNTP players fetch NZBs from this instance instead of the indexer. A
+ * grab is checked the way an engine play is: known-dead releases are refused,
+ * a new one is inspected and added to the library before the player gets it.
+ * Enabled with the `usenet.serveClientNzbs` setting.
  */
 import { config as appConfig } from '../../config/index.js';
-import { UsenetLibraryRepository } from '../../db/index.js';
+import {
+  ReleaseBlocklistRepository,
+  UsenetLibraryRepository,
+} from '../../db/index.js';
+import { DebridError } from '../../debrid/base.js';
 import { hashNzbUrl } from '../../debrid/utils.js';
+import { decryptString, encryptString } from '../../utils/index.js';
+import { usenetEngineConfig } from '../engine/index.js';
+import { shouldSkipDegraded } from './damage-policy.js';
 import {
-  createLogger,
-  decryptString,
-  encryptString,
-} from '../../utils/index.js';
-import { indexerLabelFor } from './grab-metrics.js';
-import {
-  addUsenetNzb,
   exportUsenetLibraryNzb,
   fetchNzb,
   identifyNzb,
+  resolveFileList,
+  toDebridFiles,
 } from './library.js';
-
-const logger = createLogger('usenet/client-nzb');
+import { indexerLabelFor } from './grab-metrics.js';
 
 interface ClientNzbToken {
   url: string;
   name?: string;
+  releaseKey?: string;
+  indexer?: string;
+}
+
+/** Whether native players are sent through this instance for their NZBs. */
+export function servesClientNzbs(): boolean {
+  const { enabled, serveClientNzbs } = appConfig.usenet;
+  return enabled && serveClientNzbs;
 }
 
 /** The URL a player gets instead of `url`; `url` unchanged when disabled. */
-export function clientNzbUrl(url: string, name?: string): string {
+export function clientNzbUrl(
+  url: string,
+  details: Omit<ClientNzbToken, 'url'> = {}
+): string {
   const base = appConfig.bootstrap.baseUrl;
-  const { enabled, serveClientNzbs } = appConfig.usenet;
-  if (!enabled || !serveClientNzbs || !base) return url;
-  const token = encryptString(JSON.stringify({ url, name }));
+  if (!servesClientNzbs() || !base) return url;
+  const token = encryptString(JSON.stringify({ url, ...details }));
   if (!token.success || !token.data) return url;
   return `${base}/api/v1/engine/nzb/${token.data}/release.nzb`;
 }
@@ -49,36 +61,73 @@ export function decodeClientNzbToken(
   }
 }
 
-/** Parallel requests for one NZB share a single indexer grab. */
-const inFlight = new Map<string, Promise<Buffer>>();
-
-async function load({ url, name }: ClientNzbToken): Promise<Buffer> {
-  const urlHash = hashNzbUrl(url);
-  const kept = await exportUsenetLibraryNzb(urlHash).catch(() => undefined);
-  if (kept) {
-    UsenetLibraryRepository.touch(urlHash).catch(() => {});
-    return kept.xml;
-  }
-  const xml = await fetchNzb(url);
-  // Not awaited: the player must not wait for the library.
-  void record(url, urlHash, xml, name).catch((err) =>
-    logger.warn({ err }, 'served nzb but could not add it to the library')
-  );
-  return xml;
+function refuse(message: string): never {
+  throw new DebridError(message, {
+    statusCode: 404,
+    statusText: 'Not Found',
+    code: 'NOT_FOUND',
+    headers: {},
+    body: null,
+    type: 'api_error',
+  });
 }
 
-async function record(
-  url: string,
-  urlHash: string,
-  xml: Buffer,
-  name?: string
-): Promise<void> {
-  const { hash } = await identifyNzb(xml, indexerLabelFor(undefined, url));
-  // Already there through another indexer: keep its state, only link the URL.
-  if (!(await UsenetLibraryRepository.get(hash))) {
-    await addUsenetNzb({ xml, name });
+/** Parallel requests for one NZB share a single grab and check. */
+const inFlight = new Map<string, Promise<Buffer>>();
+
+async function load(token: ClientNzbToken): Promise<Buffer> {
+  const { url, name, releaseKey, indexer } = token;
+  const urlHash = hashNzbUrl(url);
+  // Without a provider nothing can be checked or added: just pass it on.
+  if (usenetEngineConfig().providers.length === 0) return fetchNzb(url);
+
+  const resolved = await UsenetLibraryRepository.getResolved(urlHash).catch(
+    () => undefined
+  );
+  const existing = resolved?.entry;
+  const policy = appConfig.usenet.damagePolicy;
+  if (existing?.status === 'failed') refuse('nzb previously failed');
+  if (shouldSkipDegraded(existing?.status, policy)) {
+    refuse('release is degraded and damage policy is strict');
   }
-  await UsenetLibraryRepository.recordAlias(urlHash, hash, url);
+  if (
+    releaseKey &&
+    (await ReleaseBlocklistRepository.isLocallyBlocked(releaseKey).catch(
+      () => false
+    ))
+  ) {
+    refuse('release is blocklisted by this instance');
+  }
+
+  const kept = existing
+    ? await exportUsenetLibraryNzb(urlHash).catch(() => undefined)
+    : undefined;
+  const xml = kept?.xml ?? (await fetchNzb(url));
+
+  const { nzbHash, status } = await resolveFileList(
+    {
+      type: 'usenet',
+      hash: urlHash,
+      nzb: url,
+      filename: name,
+      releaseKey,
+      indexer,
+    },
+    resolved?.contentHash ?? urlHash,
+    undefined,
+    existing?.files.length ? toDebridFiles(existing.files) : undefined,
+    undefined,
+    xml
+  );
+  if (shouldSkipDegraded(status, policy)) {
+    refuse('release is degraded and damage policy is strict');
+  }
+  UsenetLibraryRepository.touch(nzbHash).catch(() => {});
+  // Keep the file so the next play does not ask the indexer again.
+  if (!kept) {
+    await identifyNzb(xml, indexerLabelFor(indexer, url), true).catch(() => {});
+  }
+  return xml;
 }
 
 export function loadClientNzb(token: ClientNzbToken): Promise<Buffer> {
