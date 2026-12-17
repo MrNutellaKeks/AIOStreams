@@ -1,12 +1,16 @@
 /**
- * Fork addition: native NNTP players fetch NZBs from this instance instead of
- * the indexer, so every played NZB is kept and lands in the usenet library.
- * Enabled with NATIVE_NZB_VIA_SERVER=true.
+ * Native NNTP players fetch NZBs from this instance instead of the indexer, so
+ * every played NZB is kept and lands in the usenet library. Enabled with the
+ * `usenet.serveClientNzbs` setting.
  */
 import { config as appConfig } from '../../config/index.js';
 import { UsenetLibraryRepository } from '../../db/index.js';
 import { hashNzbUrl } from '../../debrid/utils.js';
-import { createLogger, decryptString, encryptString } from '../../utils/index.js';
+import {
+  createLogger,
+  decryptString,
+  encryptString,
+} from '../../utils/index.js';
 import { indexerLabelFor } from './grab-metrics.js';
 import {
   addUsenetNzb,
@@ -25,7 +29,8 @@ interface ClientNzbToken {
 /** The URL a player gets instead of `url`; `url` unchanged when disabled. */
 export function clientNzbUrl(url: string, name?: string): string {
   const base = appConfig.bootstrap.baseUrl;
-  if (process.env.NATIVE_NZB_VIA_SERVER !== 'true' || !base) return url;
+  const { enabled, serveClientNzbs } = appConfig.usenet;
+  if (!enabled || !serveClientNzbs || !base) return url;
   const token = encryptString(JSON.stringify({ url, name }));
   if (!token.success || !token.data) return url;
   return `${base}/api/v1/engine/nzb/${token.data}/release.nzb`;

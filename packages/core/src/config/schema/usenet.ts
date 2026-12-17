@@ -139,6 +139,16 @@ export const usenetSchema = {
     requiresRestart: false,
     secret: false,
   },
+  serveClientNzbs: {
+    schema: z.boolean(),
+    default: false,
+    label: 'Serve NZBs to native players',
+    description:
+      'Players using their own NNTP connection fetch each NZB from this instance instead of the indexer. The NZB is kept and the release is added to the library, which needs a provider below. Video still streams directly from the provider to the player.',
+    env: 'NATIVE_NZB_VIA_SERVER',
+    requiresRestart: false,
+    secret: false,
+  },
   libraryRetention: {
     schema: seconds,
     default: 0,
